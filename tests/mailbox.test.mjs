@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   LABELS, MAX_PROPOSALS, Halt, accountId, checkRecord, emptyState, isCalendarDate, parseFetched,
   pendingThreads, plan, senderAddress, summaryLine, todoItems, updateKeep,
@@ -19,6 +19,7 @@ import { readReplyProposals } from '../lib/reply-proposals.mjs';
 import { resolveColumns, parseTrackerRow } from '../tracker-parse.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 import { localToday } from '../lib/local-today.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, 'mailbox.mjs');
@@ -888,18 +889,32 @@ test('agent-inbox add --once: a symlinked queue shares its keys, and a key that 
   assert.match(add('alias.md', 'look at thread a', '--once', 'k-1').stdout, /^Queued:/m);
   assert.match(add('inbox.md', 'look at thread a', '--once', 'k-1').stdout, /^Already queued: k-1$/m);
   assert.equal(existsSync(join(dir, 'alias.md.once')), false);
-  // The key file cannot be replaced: the item is taken out again, and the retry queues it once.
+  // The key file cannot be replaced, after the item is appended: the queue is put back
+  // as it was, items the add would have superseded included, and the retry queues it once.
   const keys = join(dir, 'inbox.md.once');
-  const saved = readFileSync(keys, 'utf8');
-  rmSync(keys);
-  mkdirSync(join(keys, 'in-the-way'), { recursive: true });
+  const failKeys = join(dir, 'fail-keys.mjs');
+  writeFileSync(failKeys, [
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const rename = fs.renameSync;',
+    "fs.renameSync = (from, to) => { if (String(to).endsWith('.once')) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' }); return rename(from, to); };",
+    'syncBuiltinESMExports();',
+  ].join('\n'));
+  const failing = (...args) => spawnSync(process.execPath, ['--import', pathToFileURL(failKeys).href, join(ROOT, 'agent-inbox.mjs'), 'add', ...args], {
+    env: { ...process.env, CAREER_OPS_INBOX: join(dir, 'inbox.md') }, encoding: 'utf8',
+  });
+  assert.match(add('inbox.md', 'alert: old').stdout, /^Queued:/m);
   const before = readFileSync(join(dir, 'inbox.md'), 'utf8');
-  assert.notEqual(add('inbox.md', 'look at thread b', '--once', 'k-2').status, 0);
-  assert.equal(readFileSync(join(dir, 'inbox.md'), 'utf8'), before);
-  rmSync(keys, { recursive: true });
-  writeFileSync(keys, saved);
-  assert.match(add('inbox.md', 'look at thread b', '--once', 'k-2').stdout, /^Queued:/m);
-  assert.equal(items().length, 3);
+  for (const extra of [[], ['--supersede', 'alert:']]) {
+    const failed = failing('alert: new', '--once', 'k-2', ...extra);
+    assert.ok(exitedNonZero(failed), describeSpawn(failed, `add ${extra.join(' ')}`));
+    assert.match(failed.stderr, /EIO: injected/);
+    assert.equal(readFileSync(join(dir, 'inbox.md'), 'utf8'), before, extra.join(' '));
+    assert.equal(readFileSync(keys, 'utf8'), 'k-0\nk-1\n');
+  }
+  assert.match(add('inbox.md', 'alert: new', '--once', 'k-2', '--supersede', 'alert:').stdout, /^Superseded #3: alert: old$/m);
+  assert.match(add('inbox.md', 'alert: new', '--once', 'k-2', '--supersede', 'alert:').stdout, /^Already queued: k-2$/m);
+  assert.deepEqual(items().map(l => l.split(' — ').pop()), ['first', 'look at thread a', 'alert: new']);
   assert.equal(readFileSync(keys, 'utf8'), 'k-0\nk-1\nk-2\n');
 });
 
@@ -992,6 +1007,17 @@ test('CLI: skipping one label after another keeps the older bound; any label nam
     assert.ok(Object.hasOwn(kept, name), name);
     assert.equal(kept[name], localToday(), name);
   }
+});
+
+test('CLI: a search widened for one skipped label moves another skipped label\'s bound back', t => {
+  // As after skipping A, then A and B, on two days: A's mail is unread since longer.
+  const { box, start, planned, state } = sandbox(t);
+  mkdirSync(box, { recursive: true });
+  writeFileSync(join(box, 'state.json'), JSON.stringify({ ...emptyState(), last_run: daysAgo(1), skipped: { A: daysAgo(10), B: daysAgo(1) } }));
+  // Skipping only B reaches back for A: B's mail from then on was kept out too.
+  assert.equal(planned([], [], '--skip-label', 'B').commit().status, 0);
+  assert.deepEqual(state().skipped, { B: daysAgo(10) });
+  assert.ok(start().search.startsWith(after(daysAgo(11))));
 });
 
 test('CLI: a plan waits for another plan of the same run', t => {

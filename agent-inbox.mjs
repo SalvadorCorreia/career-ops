@@ -311,33 +311,39 @@ async function add() {
       duplicate = true;
       return;
     }
+    const before = readFileSync(real, 'utf8');
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
-    const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
-    if (supersede !== null) {
-      const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
-      if (matches.length) {
-        const lines = readFileSync(PATH, 'utf8').split('\n');
-        for (const it of matches) {
-          // The line's CR belongs after the result, not before it (as in resolve).
-          const cr = lines[it.line].endsWith('\r') ? '\r' : '';
-          let updated = lines[it.line].replace(/\r$/, '').replace('[ ]', '[x]');
-          if (!/→ result:/.test(updated)) updated += ' → result: superseded by a newer item';
-          lines[it.line] = updated + cr;
-          superseded.push(it);
-        }
-        writeQueue(lines);
-      }
-    }
-    const separator = needsLeadingNewline(PATH) ? eol : '';
-    // The item and its key land together or not at all: a failed or partial write
-    // takes the item out again, so a retry neither queues it twice nor finds a key
-    // for a request that was never queued. The key file is replaced whole.
-    const size = statSync(real).size;
+    const eol = before.includes('\r\n') ? '\r\n' : '\n';
+    // The item, the items it supersedes and its key land together or not at all: a
+    // failed or partial write puts the queue back as it was, so a retry neither queues
+    // the item twice, nor finds a key for a request that was never queued, nor loses
+    // the items it would have superseded. The key file is replaced whole.
     try {
+      if (supersede !== null) {
+        const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
+        if (matches.length) {
+          const lines = before.split('\n');
+          for (const it of matches) {
+            // The line's CR belongs after the result, not before it (as in resolve).
+            const cr = lines[it.line].endsWith('\r') ? '\r' : '';
+            let updated = lines[it.line].replace(/\r$/, '').replace('[ ]', '[x]');
+            if (!/→ result:/.test(updated)) updated += ' → result: superseded by a newer item';
+            lines[it.line] = updated + cr;
+            superseded.push(it);
+          }
+          writeQueue(lines);
+        }
+      }
+      const separator = needsLeadingNewline(PATH) ? eol : '';
       appendFileSync(real, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
       if (once !== null) writeFileAtomic(oncePath, `${[...keys, once].join('\n')}\n`);
     } catch (err) {
-      try { truncateSync(real, size); } catch { /* the error below says what failed */ }
+      try {
+        // Only a rewrite needs the whole queue written back; cutting the append off
+        // needs no free space.
+        if (superseded.length) writeQueue(before.split('\n'));
+        else truncateSync(real, Buffer.byteLength(before));
+      } catch { /* the error below says what failed */ }
       throw err;
     }
   }, { timeoutMs: 30_000 });
