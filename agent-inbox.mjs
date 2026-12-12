@@ -317,7 +317,10 @@ async function add() {
     // The item, the items it supersedes and its key land together or not at all: a
     // failed or partial write puts the queue back as it was, so a retry neither queues
     // the item twice, nor finds a key for a request that was never queued, nor loses
-    // the items it would have superseded. The key file is replaced whole.
+    // the items it would have superseded. The key file is replaced whole. When the
+    // queue cannot be rewritten again, the item still comes out, and stderr says so.
+    let rewritten = false;
+    let appendAt = null;
     try {
       if (supersede !== null) {
         const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
@@ -332,18 +335,26 @@ async function add() {
             superseded.push(it);
           }
           writeQueue(lines);
+          rewritten = true;
         }
       }
       const separator = needsLeadingNewline(PATH) ? eol : '';
+      appendAt = statSync(real).size;
       appendFileSync(real, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
       if (once !== null) writeFileAtomic(oncePath, `${[...keys, once].join('\n')}\n`);
     } catch (err) {
-      try {
-        // Only a rewrite needs the whole queue written back; cutting the append off
-        // needs no free space.
-        if (superseded.length) writeQueue(before.split('\n'));
-        else truncateSync(real, Buffer.byteLength(before));
-      } catch { /* the error below says what failed */ }
+      // The append is cut off first: that needs no free space, so even when the
+      // rewrite below fails, a retry does not queue the item twice.
+      if (appendAt !== null) {
+        try { truncateSync(real, appendAt); } catch { /* the error below says what failed */ }
+      }
+      if (rewritten) {
+        try {
+          writeQueue(before.split('\n'));
+        } catch {
+          process.stderr.write(`agent-inbox.mjs: the ${superseded.length} item(s) --supersede ticked stay ticked\n`);
+        }
+      }
       throw err;
     }
   }, { timeoutMs: 30_000 });
