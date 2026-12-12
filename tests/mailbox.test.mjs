@@ -885,10 +885,15 @@ test('agent-inbox add --once: a symlinked queue shares its keys, and a key that 
   });
   const items = () => readFileSync(join(dir, 'inbox.md'), 'utf8').split('\n').filter(l => l.startsWith('- [ ]'));
   assert.match(add('inbox.md', 'first', '--once', 'k-0').stdout, /^Queued:/m);
-  symlinkSync(join(dir, 'inbox.md'), join(dir, 'alias.md'));
-  assert.match(add('alias.md', 'look at thread a', '--once', 'k-1').stdout, /^Queued:/m);
-  assert.match(add('inbox.md', 'look at thread a', '--once', 'k-1').stdout, /^Already queued: k-1$/m);
-  assert.equal(existsSync(join(dir, 'alias.md.once')), false);
+  // Creating a symlink on Windows needs a privilege the runners do not grant.
+  if (process.platform !== 'win32') {
+    symlinkSync(join(dir, 'inbox.md'), join(dir, 'alias.md'));
+    assert.match(add('alias.md', 'look at thread a', '--once', 'k-1').stdout, /^Queued:/m);
+    assert.match(add('inbox.md', 'look at thread a', '--once', 'k-1').stdout, /^Already queued: k-1$/m);
+    assert.equal(existsSync(join(dir, 'alias.md.once')), false);
+  } else {
+    assert.match(add('inbox.md', 'look at thread a', '--once', 'k-1').stdout, /^Queued:/m);
+  }
   // The key file cannot be replaced, after the item is appended: the queue is put back
   // as it was, items the add would have superseded included, and the retry queues it once.
   const keys = join(dir, 'inbox.md.once');
@@ -897,21 +902,34 @@ test('agent-inbox add --once: a symlinked queue shares its keys, and a key that 
     "import fs from 'node:fs';",
     "import { syncBuiltinESMExports } from 'node:module';",
     'const rename = fs.renameSync;',
-    "fs.renameSync = (from, to) => { if (String(to).endsWith('.once')) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' }); return rename(from, to); };",
+    'let queueRenames = 0;',
+    'const fail = () => { throw Object.assign(new Error(\'EIO: injected\'), { code: \'EIO\' }); };',
+    "fs.renameSync = (from, to) => {",
+    "  if (String(to).endsWith('.once')) fail();",
+    "  if (process.env.FAIL_SECOND_QUEUE_WRITE && String(to).endsWith('inbox.md') && ++queueRenames === 2) fail();",
+    '  return rename(from, to);',
+    '};',
     'syncBuiltinESMExports();',
   ].join('\n'));
-  const failing = (...args) => spawnSync(process.execPath, ['--import', pathToFileURL(failKeys).href, join(ROOT, 'agent-inbox.mjs'), 'add', ...args], {
-    env: { ...process.env, CAREER_OPS_INBOX: join(dir, 'inbox.md') }, encoding: 'utf8',
+  const failing = (args, env = {}) => spawnSync(process.execPath, ['--import', pathToFileURL(failKeys).href, join(ROOT, 'agent-inbox.mjs'), 'add', ...args], {
+    env: { ...process.env, CAREER_OPS_INBOX: join(dir, 'inbox.md'), ...env }, encoding: 'utf8',
   });
   assert.match(add('inbox.md', 'alert: old').stdout, /^Queued:/m);
   const before = readFileSync(join(dir, 'inbox.md'), 'utf8');
   for (const extra of [[], ['--supersede', 'alert:']]) {
-    const failed = failing('alert: new', '--once', 'k-2', ...extra);
+    const failed = failing(['alert: new', '--once', 'k-2', ...extra]);
     assert.ok(exitedNonZero(failed), describeSpawn(failed, `add ${extra.join(' ')}`));
     assert.match(failed.stderr, /EIO: injected/);
     assert.equal(readFileSync(join(dir, 'inbox.md'), 'utf8'), before, extra.join(' '));
     assert.equal(readFileSync(keys, 'utf8'), 'k-0\nk-1\n');
   }
+  // Nor can the queue be written back: the item still comes out, and the ticked items are named.
+  const stuck = failing(['alert: new', '--once', 'k-2', '--supersede', 'alert:'], { FAIL_SECOND_QUEUE_WRITE: '1' });
+  assert.ok(exitedNonZero(stuck), describeSpawn(stuck, 'add with the queue write failing'));
+  assert.match(stuck.stderr, /the 1 item\(s\) --supersede ticked stay ticked/);
+  assert.equal(readFileSync(join(dir, 'inbox.md'), 'utf8'), before.replace(/- \[ \] (.* — alert: old)\n/, '- [x] $1 → result: superseded by a newer item\n'));
+  assert.equal(readFileSync(keys, 'utf8'), 'k-0\nk-1\n');
+  writeFileSync(join(dir, 'inbox.md'), before);
   assert.match(add('inbox.md', 'alert: new', '--once', 'k-2', '--supersede', 'alert:').stdout, /^Superseded #3: alert: old$/m);
   assert.match(add('inbox.md', 'alert: new', '--once', 'k-2', '--supersede', 'alert:').stdout, /^Already queued: k-2$/m);
   assert.deepEqual(items().map(l => l.split(' — ').pop()), ['first', 'look at thread a', 'alert: new']);
