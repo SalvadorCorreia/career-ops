@@ -225,6 +225,20 @@ test('a replaced plan applied after the newer one is repaired by the next plan',
   assert.equal(box.run('done', '--plan', older.id, 't7').code, 2, 'a replaced plan is recorded once');
 });
 
+test('a replaced plan that lands after a newer one recorded no labels, and is never recorded, is cleaned up by the next move', t => {
+  const box = setup(t);
+  const older = box.run('plan'); // approved in one session…
+  box.status({ 7: 'Evaluated' });
+  const newer = box.run('plan'); // …while another prints, applies and records this one
+  box.apply(newer.ops);
+  assert.equal(box.run('done', '--plan', newer.id, 't7').code, 0);
+  box.apply(older.ops); // the older one lands last, and its session stops before `done`
+  assert.deepEqual(box.gmail.t7, ['Applications/Ongoing']);
+  box.status({ 7: 'Offer' });
+  box.sync();
+  assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Offers'));
+});
+
 test('the profile named by CAREER_OPS_PROFILE turns it on', t => {
   const box = setup(t, { profile: '' });
   const other = join(dirname(box.record), 'other-profile.yml');

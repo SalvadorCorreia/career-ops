@@ -132,7 +132,7 @@ function allLabels(prefix) {
  * The change from what is known to be on a thread to `target`, or null. While the
  * target is what was recorded, a label the user moved by hand stays. When it moves,
  * the whole target is added, and every other label under the prefix comes off a
- * thread that had labels from here, wherever the user had moved them. Asked again
+ * thread this has recorded, wherever the user had moved them. Asked again
  * after `notePlan`, it prints the same change, so a recheck keeps the plan id.
  */
 function changeTo(thread, app, target, known, prefix) {
@@ -140,8 +140,12 @@ function changeTo(thread, app, target, known, prefix) {
   const unsure = known?.unsure ?? [];
   if (!unsure.length && on.length === target.length && on.every(l => target.includes(l))) return null;
   const add = [...target].sort();
-  // Labels set here before may have been moved anywhere; a thread without any carries none of ours.
-  const remove = [...new Set([...on, ...unsure, ...(on.length ? allLabels(prefix) : [])])].filter(l => !target.includes(l)).sort();
+  // Labels set here before may have been moved anywhere. A recorded thread may carry
+  // them even with none recorded: an older plan, applied after a newer one was
+  // recorded but never itself recorded, can have left one. Only a thread whose first
+  // plan is still open is limited to that plan's labels, so its recheck is the same.
+  const anywhere = on.length > 0 || (known !== undefined && !unsure.length);
+  const remove = [...new Set([...on, ...unsure, ...(anywhere ? allLabels(prefix) : [])])].filter(l => !target.includes(l)).sort();
   return { thread, app, target, add, remove };
 }
 
