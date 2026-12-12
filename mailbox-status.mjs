@@ -117,7 +117,7 @@ export function planChanges({ apps, state, record, prefix }) {
     if (matches.length !== 1) continue;
     const status = normalizeStatus(matches[0].status);
     if (!Object.hasOwn(PLACE_FOR, status)) { unknown.add(matches[0].status); continue; }
-    const change = changeTo(thread, num, labelsFor(prefix, PLACE_FOR[status]), record.threads[thread], prefix);
+    const change = changeTo(thread, num, labelsFor(prefix, PLACE_FOR[status]), record.threads[thread], prefix, record.plan?.targets?.[thread]);
     if (change) changes.push(change);
   }
   return { changes, unknown: [...unknown] };
@@ -133,18 +133,20 @@ function allLabels(prefix) {
  * target is what was recorded, a label the user moved by hand stays. When it moves,
  * the whole target is added, and every other label under the prefix comes off a
  * thread this has recorded, wherever the user had moved them. Asked again
- * after `notePlan`, it prints the same change, so a recheck keeps the plan id.
+ * after `notePlan` for the same `open` target, it prints the same change, so a
+ * recheck keeps the plan id.
  */
-function changeTo(thread, app, target, known, prefix) {
+function changeTo(thread, app, target, known, prefix, open) {
   const on = known?.labels ?? [];
   const unsure = known?.unsure ?? [];
   if (!unsure.length && on.length === target.length && on.every(l => target.includes(l))) return null;
   const add = [...target].sort();
   // Labels set here before may have been moved anywhere. A recorded thread may carry
-  // them even with none recorded: an older plan, applied after a newer one was
-  // recorded but never itself recorded, can have left one. Only a thread whose first
-  // plan is still open is limited to that plan's labels, so its recheck is the same.
-  const anywhere = on.length > 0 || (known !== undefined && !unsure.length);
+  // them even with none recorded: a plan applied but never recorded, the open one
+  // included, can have left one the user then moved. Only the recheck of the open
+  // plan, same target, keeps that plan's cleanup: `notePlan` made its removals unsure.
+  const recheck = open !== undefined && open.length === target.length && open.every(l => target.includes(l));
+  const anywhere = on.length > 0 || (known !== undefined && !recheck);
   const remove = [...new Set([...on, ...unsure, ...(anywhere ? allLabels(prefix) : [])])].filter(l => !target.includes(l)).sort();
   return { thread, app, target, add, remove };
 }

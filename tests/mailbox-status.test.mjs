@@ -239,6 +239,18 @@ test('a replaced plan that lands after a newer one recorded no labels, and is ne
   assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Offers'));
 });
 
+test('a first plan applied but not recorded, its label moved by hand, is cleaned up by the next move', t => {
+  const box = setup(t);
+  const first = box.run('plan');
+  box.apply(first.ops); // its session stops before `done`
+  assert.deepEqual(box.run('plan').ops, first.ops, 'a recheck prints the same change');
+  box.gmail.t7 = ['Applications/Offers']; // the user moves it by hand
+  box.status({ 7: 'Rejected' });
+  box.sync();
+  assert.deepEqual(box.gmail.t7, labelsFor('Applications', 'Past/Rejected'));
+  assert.deepEqual(box.run('plan').ops, []);
+});
+
 test('the profile named by CAREER_OPS_PROFILE turns it on', t => {
   const box = setup(t, { profile: '' });
   const other = join(dirname(box.record), 'other-profile.yml');
